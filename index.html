@@ -422,7 +422,9 @@ function parseDoc(doc, NI) {
   const sec = () => sections[sections.length - 1];
   const grp = () => { const g = sec().groups; return g[g.length - 1]; };
   const close = () => { if (q) { finishQ(q); sec().qs.push(q); grp().qi.push(sec().qs.length - 1); } q = null; sol = false; };
-  const newGroup = (node, t) => { close(); sec().groups.push({ head: [node], qi: [], text: t, header: true }); };
+  // nhóm có lời dẫn nêu rõ câu (vd "cho Câu 3 và Câu 4", "from 36 to 40"): câu ngoài khoảng đó không thuộc nhóm
+  const groupLimit = t => { if (/^\s*(Read|Mark|Choose|Indicate|Circle|Select|Fill|Complete|Look|Listen|Questions?\b)/i.test(t)) return 0; const r = new RegExp(RE_RANGE.source, 'i').exec(t); return r ? Math.max(+r[2], +r[4]) : 0; };
+  const newGroup = (node, t) => { close(); sec().groups.push({ head: [node], qi: [], text: t, header: true, limit: groupLimit(t) }); };
 
   const addOpts = (node, t, labs, off) => {
     const o = x => Math.max(0, x - off);
@@ -476,6 +478,7 @@ function parseDoc(doc, NI) {
       const mq = t.match(RE_Q);
       if (mq) {
         close();
+        { const g = grp(); if (g.limit && g.qi.length && +mq[1] > g.limit) sec().groups.push({ head: [], qi: [], text: '' }); }
         const word = /^\s*B/i.test(mq[0]) ? 'Bài' : /^\s*Q/i.test(mq[0]) ? 'Question' : 'Câu';
         q = { num: +mq[1], word, punct: ((mq[0].match(/\d+\s*([:.)\-–])/) || [])[1]) || (word === 'Bài' ? '' : '.'), stem: [], opts: [], kind: null, keyText: '', essay: word === 'Bài' || RE_ESSAY.test(sec().title) };
         const from = mq[0].length;
@@ -648,6 +651,11 @@ function makeVersions(model, o) {
       const movable = qi => { const t = sec.qs[qi].type; return t === 'tf' ? o.shuffleTF !== false : t === 'short' ? o.shuffleShort !== false : true; };
       const mix = qi => { const ids = qi.filter(movable), sh = shuffled(ids); let k = 0; return qi.map(x => movable(x) ? sh[k++] : x); };
       const groups = sec.groups.map(g => ({ g, order: (can && !g.cloze && !g.passage) ? mix(g.qi) : g.qi.slice() }));
+      // các câu lẻ (không thuộc nhóm có lời dẫn) trộn chung với nhau dù nằm rải rác
+      if (can) {
+        const free = groups.filter(x => !x.g.header && !x.g.split && !x.g.cloze && !x.g.passage && !x.g.tag);
+        if (free.length > 1) { const pool = mix(free.flatMap(x => x.g.qi)); let k = 0; for (const x of free) x.order = pool.slice(k, k += x.g.qi.length); }
+      }
       const fixedQ = new Set(sec.groups.filter(g => g.cloze || g.passage).flatMap(g => g.qi));
       if (can && o.shuffleGroups) {
         // trộn vị trí các nhóm, nhóm đầu không có tiêu đề giữ nguyên
@@ -871,7 +879,7 @@ const isEnSubject = s => /anh|english/i.test(nfc(String(s || '')));
 function langOf(model, info) { return info.lang === 'en' || info.lang === 'vi' ? info.lang : info.subject ? (isEnSubject(info.subject) ? 'en' : 'vi') : model.lang; }
 function wordFor(q, lang) { return q.word === 'Bài' ? 'Bài' : lang === 'en' ? 'Question' : 'Câu'; }
 /* Đổi khoảng "from 36 to 40" / "từ câu 36 đến câu 40" trong lời dẫn theo số câu mới */
-const RE_RANGE = /((?:from|for|questions?|câu|từ câu|từ)\s*)(\d{1,3})(\s*(?:to|đến|tới|-|–|and)\s*(?:câu\s*)?)(\d{1,3})/gi;
+const RE_RANGE = /((?:from|for|questions?|câu|từ câu|từ)\s*)(\d{1,3})(\s*(?:to|đến|tới|-|–|and|và)\s*(?:câu\s*)?)(\d{1,3})/gi;
 function renumberRange(p, oldNums, a, b) {
   const at = atoms(p), t = at.map(x => x.t).join('');
   const lo = Math.min(...oldNums), hi = Math.max(...oldNums);
