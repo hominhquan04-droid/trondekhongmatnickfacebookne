@@ -714,6 +714,14 @@ function applyFont(blocks, doc, font, size) {
       putRpr(pr, mk.E('sz', { val: v })); putRpr(pr, mk.E('szCs', { val: v }));
     }
   }
+  // công thức Word (OMML): chỉ đổi cỡ chữ cho khớp, giữ font Cambria Math
+  if (size) for (const b of blocks) for (const r of byTag(b, 'r', MNS)) {
+    let pr = kids(r).find(k => isW(k, 'rPr'));
+    if (!pr) { pr = mk.E('rPr'); const mp = kids(r).find(k => k.namespaceURI === MNS && k.localName === 'rPr'); r.insertBefore(pr, mp ? mp.nextSibling : r.firstChild); }
+    const cur = kids(pr).find(k => isW(k, 'sz')), old = cur ? +cur.getAttributeNS(W, 'val') : 0;
+    if (old && old >= size * 2 + 4) continue;
+    putRpr(pr, mk.E('sz', { val: Math.round(size * 2) })); putRpr(pr, mk.E('szCs', { val: Math.round(size * 2) }));
+  }
 }
 function maker(doc) {
   const E = (name, attrs, ch) => {
@@ -825,7 +833,7 @@ function headerBlocks(mk, info, code, tw) {
   const orgLines = String(info.org || '').split('\n').map(l => l.trim()).filter(Boolean);
   const left = orgLines.map(l => para([run(l, { b: 1 })], c));
   left.push(para([run('--------------------')], c));
-  if (code) left.push(para([run('(Đề thi có ', { i: 1 }), ...fieldRuns(mk, 'NUMPAGES \\# "00"', String(info.pages || 1).padStart(2, '0'), { i: 1, dirty: 1 }), run(' trang)', { i: 1 })], c));
+  if (code) left.push(para([run('(Đề thi có ', { i: 1 }), ...fieldRuns(mk, 'NUMPAGES \\# "00"', String(info.pages || 1).padStart(2, '0'), { i: 1 }), run(' trang)', { i: 1 })], c));
   const right = [
     info.exam && para([run(info.exam.toUpperCase(), { b: 1 })], c),
     info.year && para([run('NĂM HỌC ' + info.year, { b: 1 })], c),
@@ -1249,12 +1257,172 @@ function relMap(ctx) {
   }
   return (ctx._rels = m);
 }
+
+/* ---------- WMF (ảnh xem trước của công thức MathType / Equation) -> SVG để hiện trong bản xem trước và PDF ---------- */
+const MTEXTRA = { 0x3C: '◁', 0x3E: '▷', 0x41: '∀', 0x42: '∃', 0x4C: '⋯', 0x4D: '⋮', 0x4E: '⋰', 0x4F: '⋱', 0x5F: '‾', 0x60: '`', 0x61: '⃗', 0x6C: 'ℓ', 0x6D: '∓', 0x70: 'ℏ', 0x71: 'ı', 0x75: '∪', 0x76: '⃗', 0x77: '→', 0x78: '←', 0xAE: '→', 0xAC: '←', 0xD6: '√', 0xA9: '⇀', 0xAA: '↼' };
+function wmfToSvg(buf) {
+  const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const i16 = o => dv.getInt16(o, true), u16 = o => dv.getUint16(o, true), u32 = o => dv.getUint32(o, true);
+  let off = 0, bbox = null;
+  if (u8.length > 22 && u32(0) === 0x9AC6CDD7) { bbox = [i16(6), i16(8), i16(10), i16(12)]; off = 22; }
+  if (u8.length < off + 18) return null;
+  off += u16(off + 2) * 2;
+  const objs = [], st = { font: null, pen: { w: 1, c: '#000', none: false }, brush: { c: '#000', none: false }, tc: '#000', ta: 0, x: 0, y: 0, org: [0, 0], ext: null };
+  const stack = [], out = [];
+  const color = o => { const r = u8[o], g = u8[o + 1], b = u8[o + 2]; return `rgb(${r},${g},${b})`; };
+  const put = o => { let i = objs.indexOf(undefined); if (i < 0) i = objs.length; objs[i] = o; };
+  const esc = t => t.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  let dec1252; try { dec1252 = new TextDecoder('windows-1252'); } catch (e) { dec1252 = null; }
+  const decode = (bytes, f) => {
+    const face = (f && f.face || '').toLowerCase();
+    if (/mt extra/.test(face)) return [...bytes].map(b => MTEXTRA[b] || String.fromCharCode(b)).join('');
+    if (symFontKey(face)) return [...bytes].map(b => symChar(face, b)).join('');
+    if (f && f.charset === 2) return [...bytes].map(b => symChar('symbol', b)).join('');
+    const cs = f && f.charset, enc = cs === 163 ? 'windows-1258' : cs === 238 ? 'windows-1250' : cs === 204 ? 'windows-1251' : cs === 161 ? 'windows-1253' : null;
+    if (enc) { try { return new TextDecoder(enc).decode(bytes); } catch (e) { } }
+    return dec1252 ? dec1252.decode(bytes) : String.fromCharCode(...bytes);
+  };
+  const text = (x, y, bytes, dx) => {
+    const f = st.font || { h: 12, face: 'Times New Roman' };
+    const str = decode(bytes, f);
+    const a = st.ta, anchor = (a & 6) === 6 ? 'middle' : (a & 2) ? 'end' : 'start';
+    const base = (a & 24) === 24 ? 'alphabetic' : (a & 8) ? 'text-after-edge' : 'text-before-edge';
+    const fam = symFontKey(f.face) || /mt extra/i.test(f.face) ? "'Times New Roman',serif" : `'${esc(f.face.replace(/'/g, ''))}','Times New Roman',serif`;
+    const attrs = `font-family="${fam}" font-size="${Math.abs(f.h) * (f.h > 0 ? 0.85 : 1)}"${f.it ? ' font-style="italic"' : ''}${f.wt >= 600 ? ' font-weight="bold"' : ''} fill="${st.tc}" text-anchor="${anchor}" dominant-baseline="${base}"`;
+    if (dx && dx.length >= str.length && anchor === 'start' && str.length > 1) {
+      let cx = x; const xs = []; for (let k = 0; k < str.length; k++) { xs.push(cx); cx += dx[k]; }
+      out.push(`<text x="${xs.join(' ')}" y="${y}" ${attrs} xml:space="preserve">${esc(str)}</text>`);
+    } else out.push(`<text x="${x}" y="${y}" ${attrs} xml:space="preserve">${esc(str)}</text>`);
+  };
+  const stroke = () => st.pen.none ? 'stroke="none"' : `stroke="${st.pen.c}" stroke-width="${Math.max(st.pen.w, 1)}"`;
+  const fill = () => st.brush.none ? 'fill="none"' : `fill="${st.brush.c}"`;
+  const pts = (o, n) => { const a = []; for (let k = 0; k < n; k++) a.push(i16(o + k * 4) + ',' + i16(o + k * 4 + 2)); return a.join(' '); };
+  let guard = 0;
+  while (off + 6 <= u8.length && guard++ < 100000) {
+    const size = u32(off) * 2, fn = u16(off + 4), p = off + 6;
+    if (fn === 0 || size < 6) break;
+    switch (fn) {
+      case 0x020B: st.org = [i16(p + 2), i16(p)]; break; // SetWindowOrg
+      case 0x020C: st.ext = [i16(p + 2), i16(p)]; break; // SetWindowExt
+      case 0x02FB: { // CreateFontIndirect
+        let face = ''; for (let k = 0; k < 32 && p + 18 + k < off + size; k++) { const c = u8[p + 18 + k]; if (!c) break; face += String.fromCharCode(c); }
+        put({ t: 'font', h: i16(p) || -12, wt: i16(p + 8), it: u8[p + 10], charset: u8[p + 14], face: face || 'Times New Roman' }); break; }
+      case 0x02FA: put({ t: 'pen', none: (u16(p) & 0xF) === 5, w: Math.abs(i16(p + 2)) || 1, c: color(p + 6) }); break;
+      case 0x02FC: put({ t: 'brush', none: u16(p) === 1, c: color(p + 2) }); break;
+      case 0x00F7: case 0x0142: case 0x01F9: case 0x06FF: put({ t: 'other' }); break; // palette, DIB brush, pattern, region
+      case 0x012D: { const o = objs[u16(p)]; if (o) { if (o.t === 'font') st.font = o; else if (o.t === 'pen') st.pen = o; else if (o.t === 'brush') st.brush = o; } break; }
+      case 0x01F0: objs[u16(p)] = undefined; break;
+      case 0x0209: st.tc = color(p); break;
+      case 0x012E: st.ta = u16(p); break;
+      case 0x001E: stack.push({ ...st }); break;
+      case 0x0127: if (stack.length) Object.assign(st, stack.pop()); break;
+      case 0x0214: st.x = i16(p + 2); st.y = i16(p); break;
+      case 0x0213: { const x = i16(p + 2), y = i16(p); out.push(`<line x1="${st.x}" y1="${st.y}" x2="${x}" y2="${y}" ${stroke()}/>`); st.x = x; st.y = y; break; }
+      case 0x0325: out.push(`<polyline points="${pts(p + 2, i16(p))}" fill="none" ${stroke()}/>`); break;
+      case 0x0324: out.push(`<polygon points="${pts(p + 2, i16(p))}" ${fill()} ${stroke()}/>`); break;
+      case 0x0538: { const n = u16(p); let q = p + 2 + n * 2; for (let k = 0; k < n; k++) { const c = i16(p + 2 + k * 2); out.push(`<polygon points="${pts(q, c)}" ${fill()} ${stroke()}/>`); q += c * 4; } break; }
+      case 0x041B: { const b = i16(p), r = i16(p + 2), t = i16(p + 4), l = i16(p + 6); out.push(`<rect x="${Math.min(l, r)}" y="${Math.min(t, b)}" width="${Math.abs(r - l)}" height="${Math.abs(b - t)}" ${fill()} ${stroke()}/>`); break; }
+      case 0x0521: { const n = i16(p), sb = u8.subarray(p + 2, p + 2 + n), q = p + 2 + ((n + 1) & ~1); text(i16(q + 2), i16(q), sb); break; }
+      case 0x0A32: { // ExtTextOut
+        const y = i16(p), x = i16(p + 2), n = i16(p + 4), opt = u16(p + 6); let q = p + 8; if (opt & 6) q += 8;
+        const sb = u8.subarray(q, q + n); q += (n + 1) & ~1;
+        const dx = []; for (let k = 0; k < n && q + 2 <= off + size; k++, q += 2) dx.push(i16(q));
+        text(x, y, sb, dx.length === n ? dx : null); break; }
+      default: break;
+    }
+    off += size;
+  }
+  let [ox, oy] = st.org, [w, h] = st.ext || (bbox ? [bbox[2] - bbox[0], bbox[3] - bbox[1]] : [1000, 1000]);
+  if (!st.ext && bbox) { ox = bbox[0]; oy = bbox[1]; }
+  if (w < 0) { ox += w; w = -w; } if (h < 0) { oy += h; h = -h; }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${ox} ${oy} ${w} ${h}" preserveAspectRatio="none">${out.join('')}</svg>`;
+}
+
+function emfToSvg(buf) {
+  const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  const i32 = o => dv.getInt32(o, true), u32 = o => dv.getUint32(o, true), i16 = o => dv.getInt16(o, true);
+  if (u8.length < 88 || u32(0) !== 1) return null;
+  const bounds = [i32(8), i32(12), i32(16), i32(20)];
+  const objs = {}, st = { font: null, pen: { w: 1, c: '#000', none: false }, brush: { c: '#000', none: false }, tc: '#000', ta: 0, x: 0, y: 0, org: null, ext: null };
+  const stack = [], out = [];
+  const color = o => `rgb(${u8[o]},${u8[o + 1]},${u8[o + 2]})`;
+  const esc = t => t.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const wstr = (o, n) => { let r = ''; for (let k = 0; k < n; k++) r += String.fromCharCode(dv.getUint16(o + k * 2, true)); return r; };
+  const stroke = () => st.pen.none ? 'stroke="none"' : `stroke="${st.pen.c}" stroke-width="${Math.max(st.pen.w, 1)}"`;
+  const fill = () => st.brush.none ? 'fill="none"' : `fill="${st.brush.c}"`;
+  const p16 = (o, n) => { const a = []; for (let k = 0; k < n; k++) a.push(i16(o + k * 4) + ',' + i16(o + k * 4 + 2)); return a.join(' '); };
+  const p32 = (o, n) => { const a = []; for (let k = 0; k < n; k++) a.push(i32(o + k * 8) + ',' + i32(o + k * 8 + 4)); return a.join(' '); };
+  let off = 0, guard = 0;
+  while (off + 8 <= u8.length && guard++ < 200000) {
+    const type = u32(off), size = u32(off + 4), p = off + 8;
+    if (size < 8 || type === 14) break;
+    switch (type) {
+      case 9: st.ext = [i32(p), i32(p + 4)]; break;
+      case 10: st.org = [i32(p), i32(p + 4)]; break;
+      case 11: st.vext = [i32(p), i32(p + 4)]; break;
+      case 12: st.vorg = [i32(p), i32(p + 4)]; break;
+      case 33: stack.push({ ...st }); break;
+      case 34: if (stack.length) Object.assign(st, stack.pop()); break;
+      case 22: st.ta = u32(p); break;
+      case 24: st.tc = color(p); break;
+      case 27: st.x = i32(p); st.y = i32(p + 4); break;
+      case 54: { const x = i32(p), y = i32(p + 4); out.push(`<line x1="${st.x}" y1="${st.y}" x2="${x}" y2="${y}" ${stroke()}/>`); st.x = x; st.y = y; break; }
+      case 38: objs[u32(p)] = { t: 'pen', none: (u32(p + 4) & 0xF) === 5, w: Math.abs(i32(p + 8)) || 1, c: color(p + 16) }; break;
+      case 95: objs[u32(p)] = { t: 'pen', none: (u32(p + 20) & 0xF) === 5, w: u32(p + 24) || 1, c: color(p + 32) }; break;
+      case 39: objs[u32(p)] = { t: 'brush', none: u32(p + 4) === 1, c: color(p + 8) }; break;
+      case 82: { const lf = p + 4; let face = wstr(lf + 28, 32); face = face.split('\0')[0];
+        objs[u32(p)] = { t: 'font', h: i32(lf) || -12, wt: i32(lf + 16), it: u8[lf + 20], charset: u8[lf + 23], face: face || 'Times New Roman' }; break; }
+      case 37: { const ih = u32(p); if (ih & 0x80000000) { const k = ih & 0xFF; if (k === 5 || k === 8) { if (k === 5) st.brush = { none: true }; else st.pen = { none: true }; } else if (k === 4 || k === 0) st.brush = { c: k === 4 ? '#000' : '#fff' }; else if (k === 7) st.pen = { w: 1, c: '#000' }; break; }
+        const o = objs[ih]; if (o) { if (o.t === 'font') st.font = o; else if (o.t === 'pen') st.pen = o; else st.brush = o; } break; }
+      case 40: delete objs[u32(p)]; break;
+      case 84: { // ExtTextOutW
+        const e = p + 28, x = i32(e), y = i32(e + 4), n = u32(e + 8), os = u32(e + 12), odx = u32(e + 36);
+        const f = st.font || { h: -12, face: 'Times New Roman' };
+        let str = wstr(off + os, n);
+        const face = f.face.toLowerCase();
+        if (symFontKey(face) || f.charset === 2) str = [...str].map(c => symChar(face || 'symbol', c.charCodeAt(0))).join('');
+        else if (/mt extra/.test(face)) str = [...str].map(c => { const k = c.charCodeAt(0) & 0xFF; return MTEXTRA[k] || c; }).join('');
+        const a = st.ta, anchor = (a & 6) === 6 ? 'middle' : (a & 2) ? 'end' : 'start';
+        const base = (a & 24) === 24 ? 'alphabetic' : (a & 8) ? 'text-after-edge' : 'text-before-edge';
+        const fam = symFontKey(face) || /mt extra/.test(face) ? "'Times New Roman',serif" : `'${esc(f.face.replace(/'/g, ''))}','Times New Roman',serif`;
+        let xs = String(x);
+        if (odx && anchor === 'start' && n > 1) { let cx = x; const arr = []; for (let k = 0; k < n; k++) { arr.push(cx); cx += i32(off + odx + k * 4); } xs = arr.join(' '); }
+        out.push(`<text x="${xs}" y="${y}" font-family="${fam}" font-size="${Math.abs(f.h) * (f.h > 0 ? 0.85 : 1)}"${f.it ? ' font-style="italic"' : ''}${f.wt >= 600 ? ' font-weight="bold"' : ''} fill="${st.tc}" text-anchor="${anchor}" dominant-baseline="${base}" xml:space="preserve">${esc(str)}</text>`);
+        break; }
+      case 86: out.push(`<polygon points="${p16(p + 20, u32(p + 16))}" ${fill()} ${stroke()}/>`); break;
+      case 87: case 89: case 85: case 88: out.push(`<polyline points="${p16(p + 20, u32(p + 16))}" fill="none" ${stroke()}/>`); break;
+      case 3: out.push(`<polygon points="${p32(p + 20, u32(p + 16))}" ${fill()} ${stroke()}/>`); break;
+      case 4: out.push(`<polyline points="${p32(p + 20, u32(p + 16))}" fill="none" ${stroke()}/>`); break;
+      case 91: { const np = u32(p + 16); let q = p + 24 + np * 4; for (let k = 0; k < np; k++) { const c = u32(p + 24 + k * 4); out.push(`<polygon points="${p16(q, c)}" ${fill()} ${stroke()}/>`); q += c * 4; } break; }
+      case 43: { const l = i32(p), t = i32(p + 4), r = i32(p + 8), b = i32(p + 12); out.push(`<rect x="${Math.min(l, r)}" y="${Math.min(t, b)}" width="${Math.abs(r - l)}" height="${Math.abs(b - t)}" ${fill()} ${stroke()}/>`); break; }
+      default: break;
+    }
+    off += size;
+  }
+  let ox, oy, w, h;
+  const frame = [i32(24), i32(28), i32(32), i32(36)], devPx = [i32(72), i32(76)], devMm = [i32(80), i32(84)];
+  let dx0 = bounds[0], dy0 = bounds[1], dx1 = bounds[2] + 1, dy1 = bounds[3] + 1;
+  if (devMm[0] > 0 && devMm[1] > 0 && frame[2] > frame[0]) { const kx = devPx[0] / (devMm[0] * 100), ky = devPx[1] / (devMm[1] * 100); dx0 = frame[0] * kx; dy0 = frame[1] * ky; dx1 = frame[2] * kx; dy1 = frame[3] * ky; }
+  if (st.ext && st.vext && st.vext[0] && st.vext[1]) {
+    const sx = st.ext[0] / st.vext[0], sy = st.ext[1] / st.vext[1], vo = st.vorg || [0, 0], wo = st.org || [0, 0];
+    ox = (dx0 - vo[0]) * sx + wo[0]; oy = (dy0 - vo[1]) * sy + wo[1]; w = (dx1 - dx0) * sx; h = (dy1 - dy0) * sy;
+  } else { ox = dx0; oy = dy0; w = dx1 - dx0; h = dy1 - dy0; }
+  if (w < 0) { ox += w; w = -w; } if (h < 0) { oy += h; h = -h; }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${ox} ${oy} ${w} ${h}" preserveAspectRatio="none">${out.join('')}</svg>`;
+}
 function mediaUrl(ctx, id) {
   const path = relMap(ctx)[id]; if (!path || !ctx.files[path]) return null;
   const ext = path.split('.').pop().toLowerCase();
   const type = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp', svg: 'image/svg+xml', webp: 'image/webp' }[ext];
-  if (!type) return null;
   ctx._blobs = ctx._blobs || {};
+  if ((ext === 'wmf' || ext === 'emf') && !ctx._blobs[path]) {
+    let svg = null; try { svg = ext === 'wmf' ? wmfToSvg(ctx.files[path]) : emfToSvg(ctx.files[path]); } catch (e) { svg = null; }
+    if (!svg) return null;
+    ctx._blobs[path] = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  }
+  if (!type && !ctx._blobs[path]) return null;
   if (!ctx._blobs[path]) { const b = ctx.files[path]; let str = ''; for (let i = 0; i < b.length; i += 0x8000) str += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); ctx._blobs[path] = 'data:' + type + ';base64,' + btoa(str); }
   return ctx._blobs[path];
 }
@@ -1380,8 +1548,12 @@ function objHtml(a, ctx) {
   if (im) {
     const id = im.getAttributeNS(RNS, 'id'), url = mediaUrl(ctx, id);
     const shape = im.parentNode, st = (shape && shape.getAttribute && shape.getAttribute('style')) || '';
-    const w = (st.match(/width:([\d.]+pt)/) || [])[1] || 'auto', hh = (st.match(/height:([\d.]+pt)/) || [])[1] || 'auto';
-    return url ? `<img src="${url}" style="width:${w};height:${hh};vertical-align:middle">` : '<span class="miss">[công thức MathType]</span>';
+    const dim = k => { const m = st.match(new RegExp('(?:^|;)\\s*' + k + '\\s*:\\s*([\\d.]+)\\s*(pt|in|cm|mm|px)?')); if (!m) return 'auto'; const f = { pt: 1, in: 72, cm: 28.3465, mm: 2.83465, px: 0.75 }[m[2] || 'px']; return (+m[1] * f).toFixed(2) + 'pt'; };
+    const w = dim('width'), hh = dim('height');
+    let va = 'middle', r = a; while (r && r.localName !== 'r') r = r.parentNode;
+    const pos = r && r.getElementsByTagNameNS(W, 'position')[0];
+    if (pos && pos.parentNode && pos.parentNode.localName === 'rPr') va = (+pos.getAttributeNS(W, 'val') / 2) + 'pt';
+    return url ? `<img src="${url}" style="width:${w};height:${hh};vertical-align:${va}">` : '<span class="miss">[công thức]</span>';
   }
   return '<span class="miss">[đối tượng]</span>';
 }
@@ -1501,7 +1673,7 @@ function versionPrintHtml(ctx, model, v, info) {
   return { css: pageCss + sheetCss, sheetCss, body: blocksHtml(blocks, ctx), page: ps, lang, font, size, code: v.code, pageNum: info.pageNum !== false, topNum: info.topNum === true };
 }
 
-if (typeof module !== 'undefined') module.exports = { loadPackage, parseDoc, makeVersions, buildVersionDocx, buildKeyDocx, buildZip, keyCsv, keyXlsx, versionPrintHtml, ptext, IMG, EQ };
+if (typeof module !== 'undefined') module.exports = { wmfToSvg, emfToSvg, loadPackage, parseDoc, makeVersions, buildVersionDocx, buildKeyDocx, buildZip, keyCsv, keyXlsx, versionPrintHtml, ptext, IMG, EQ };
 
 </script>
 <script>
