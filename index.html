@@ -1297,6 +1297,8 @@ function wmfToSvg(buf) {
   const text = (x, y, bytes, dx) => {
     const f = st.font || { h: 12, face: 'Times New Roman' };
     const str = decode(bytes, f);
+    // TA_UPDATECP (MathType dùng): vẽ tại vị trí hiện tại rồi dời vị trí theo bề rộng chữ
+    if (st.ta & 1) { x = st.x; y = st.y; st.x += dx && dx.length ? dx.reduce((a, b) => a + b, 0) : Math.round(str.length * Math.abs(f.h) * 0.5); }
     const a = st.ta, anchor = (a & 6) === 6 ? 'middle' : (a & 2) ? 'end' : 'start';
     const base = (a & 24) === 24 ? 'alphabetic' : (a & 8) ? 'text-after-edge' : 'text-before-edge';
     const fam = symFontKey(f.face) || /mt extra/i.test(f.face) ? "'Times New Roman',serif" : `'${esc(f.face.replace(/'/g, ''))}','Times New Roman',serif`;
@@ -1389,7 +1391,8 @@ function emfToSvg(buf) {
         const o = objs[ih]; if (o) { if (o.t === 'font') st.font = o; else if (o.t === 'pen') st.pen = o; else st.brush = o; } break; }
       case 40: delete objs[u32(p)]; break;
       case 84: { // ExtTextOutW
-        const e = p + 28, x = i32(e), y = i32(e + 4), n = u32(e + 8), os = u32(e + 12), odx = u32(e + 36);
+        const e = p + 28, n = u32(e + 8), os = u32(e + 12), odx = u32(e + 36); let x = i32(e), y = i32(e + 4);
+        if (st.ta & 1) { x = st.x; y = st.y; let adv = 0; if (odx) for (let k = 0; k < n; k++) adv += i32(off + odx + k * 4); st.x += adv; }
         const f = st.font || { h: -12, face: 'Times New Roman' };
         let str = wstr(off + os, n);
         const face = f.face.toLowerCase();
