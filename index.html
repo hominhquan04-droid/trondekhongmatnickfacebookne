@@ -414,7 +414,18 @@ function blocksOf(doc) {
 
 function parseDoc(doc, NI) {
   if (NI) NI.counters = {};
-  const { list } = blocksOf(doc);
+  let { list } = blocksOf(doc);
+  // dòng "HẾT"/"THE END" có sẵn ở cuối đề gốc: bỏ đi (app tự thêm dòng kết), kèm các dòng ghi chú cho giám thị phía sau
+  {
+    const END = /^[\s\-–—_.*=~]*(HẾT|Hết|THE END|The end|END)[\s\-–—_.*=~!]*$/, txt = n => isW(n, 'p') ? ptext(n).trim() : null;
+    let i = -1; for (let k = list.length - 1; k >= 0; k--) { const t = txt(list[k]); if (t && t.length < 60 && END.test(t)) { i = k; break; } }
+    if (i >= 0) {
+      const rest = list.slice(i + 1), qLike = n => { const t = isW(n, 'p') ? ptext(n) : n.textContent || ''; return /^\s*(Câu|Question|Bài)\s*\d+/i.test(t); };
+      const drop = new Set([list[i]]);
+      if (!rest.some(qLike)) for (const n of rest) { const t = txt(n); if (t !== null && (t === '' || /cán bộ coi thi|giám thị|thí sinh không được|không giải thích|invigilator|candidates? (are|is) not/i.test(t))) drop.add(n); else break; }
+      list = list.filter(n => !drop.has(n));
+    }
+  }
   let logo = null, started = false;
   const newSec = (title, node) => ({ title, node, notes: [], qs: [], groups: [{ head: [], qi: [], text: '' }] });
   const sections = [newSec('', null)];
@@ -1768,7 +1779,7 @@ async function reparse() {
   }
   versions = null; $('out').hidden = true; $('mixMsg').textContent = '';
 }
-let tmr; const later = () => { clearTimeout(tmr); tmr = setTimeout(reparse, 350); };
+let tmr = 0, parsing = null; const later = () => { clearTimeout(tmr); tmr = setTimeout(() => { tmr = 0; parsing = reparse(); }, 350); };
 
 function renderOut() {
   if (!versions) return;
@@ -1946,7 +1957,10 @@ async function pdfZip(step) {
   for (let i = 0; i < versions.length; i++) { step && step(`PDF ${i + 1}`); z.file(`${baseName()}_Ma_${versions[i].code}.pdf`, await versionPdf(versions[i])); }
   return z.generateAsync({ type: 'uint8array' });
 }
-function mix() {
+async function mix() {
+  // vừa dán/sửa đề mà chưa kịp đọc lại: đọc xong rồi mới trộn
+  if (tmr) { clearTimeout(tmr); tmr = 0; parsing = reparse(); }
+  if (parsing) { await parsing; parsing = null; }
   if (!model) return;
   versions = makeVersions(model, settings()); cur = 0;
   $('out').hidden = false; renderOut();
@@ -1983,15 +1997,15 @@ async function save(filename, make, btn) {
   btn.disabled = false;
 }
 
-$('tText').onclick = () => { mode = 'text'; $('tText').setAttribute('aria-pressed', 'true'); $('tFile').setAttribute('aria-pressed', 'false'); $('pText').hidden = false; $('pFile').hidden = true; reparse(); };
-$('tFile').onclick = () => { mode = 'file'; $('tFile').setAttribute('aria-pressed', 'true'); $('tText').setAttribute('aria-pressed', 'false'); $('pText').hidden = true; $('pFile').hidden = false; reparse(); };
+$('tText').onclick = () => { mode = 'text'; $('tText').setAttribute('aria-pressed', 'true'); $('tFile').setAttribute('aria-pressed', 'false'); $('pText').hidden = false; $('pFile').hidden = true; parsing = reparse(); };
+$('tFile').onclick = () => { mode = 'file'; $('tFile').setAttribute('aria-pressed', 'true'); $('tText').setAttribute('aria-pressed', 'false'); $('pText').hidden = true; $('pFile').hidden = false; parsing = reparse(); };
 $('src').addEventListener('input', () => { store.set('src', $('src').value); $('sampleNote').hidden = $('src').value === SAMPLE ? false : true; later(); });
 const takeFile = async f => {
   if (!f) return;
   if (!/\.docx$/i.test(f.name)) { $('list').innerHTML = '<p class="msg err">Chỉ nhận file .docx. Với file .doc cũ, mở bằng Word rồi “Lưu thành” .docx.</p>'; return; }
   fileBuf = await f.arrayBuffer(); fileLabel = f.name; $('fname').textContent = f.name;
   if (!$('fileName').value.trim() || $('fileName').value === 'De_kiem_tra') $('fileName').value = f.name.replace(/\.docx$/i, '').replace(/\s+/g, '_');
-  reparse();
+  parsing = reparse();
 };
 $('drop').onclick = () => $('file').click();
 $('drop').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('file').click(); } };
@@ -2025,7 +2039,7 @@ syncPick();
 langNote();
 dlState();
 if (typeof JSZip === 'undefined') { $('list').innerHTML = '<p class="msg err">Không tải được thư viện đọc file Word. Kiểm tra mạng rồi tải lại trang.</p>'; }
-else reparse();
+else parsing = reparse();
 // mặc định tải thẳng bằng trình duyệt (ai mở link cũng tải được); trong Claude thì dùng hộp thoại lưu file của Claude
 const blobDl = { blob: true, save: async ({ filename, data }) => {
   const url = URL.createObjectURL(new Blob([data]));
